@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import types
 
 import pytest
 
@@ -141,11 +142,29 @@ def test_omniroute_that_never_opens_its_port_is_reported(services, monkeypatch):
     assert problems == ["OmniRoute didn't come up within 3 minutes"]
 
 
+def test_services_know_their_tray(services, monkeypatch):
+    """Each service gets the tray's pid, so it ends with the tray (parent_watch)."""
+    envs = []
+    popen = ultron_desktop.subprocess.Popen
+
+    def spy(cmd, **kw):
+        envs.append(kw.get("env") or {})
+        return popen(cmd, **kw)
+
+    monkeypatch.setattr(ultron_desktop.subprocess, "Popen", spy)
+    monkeypatch.setattr(ultron_desktop, "_uses_local_omniroute", lambda: False)
+    ultron_desktop.ensure_services()
+    assert envs and all(
+        e.get("ULTRON_PARENT_PID") == str(ultron_desktop.os.getpid()) for e in envs
+    )
+
+
 class FakeApp:
     """What UltronApp._boot uses: its state, notifications, ears and mouth."""
 
     def __init__(self):
         self.states, self.notes, self.spoken = [], [], []
+        self.server_monitor = type("Monitor", (), {"run": lambda self: None})()
         self.ears = type("Ears", (), {"run": lambda self: None})()
         self.mouth = type(
             "Mouth", (), {"say": lambda _, text: self.spoken.append(text)}
@@ -192,7 +211,11 @@ def test_boot_goes_online_when_the_server_is_up(boot):
     boot["run"]()
     app = boot["app"]
     assert app.states == ["starting", "idle"] and app.notes == []
-    assert boot["started_threads"] == ["ultron-events", "ultron-ears"]
+    assert boot["started_threads"] == [
+        "ultron-server-monitor",
+        "ultron-events",
+        "ultron-ears",
+    ]
     assert app.spoken == ["Ultron online."]
 
 
@@ -246,3 +269,138 @@ def test_the_failed_orb_uses_the_error_look():
     pytest.importorskip("PIL")
     frames = ultron_desktop.orb_frames("failed", 16)
     assert frames and frames[0].size == (16, 16)
+
+
+# -- the tray keeps its server running ------------------------------------------------
+
+
+@pytest.fixture
+def server_monitor(services, monkeypatch):
+    """A ServerMonitor over a fake server: health and restarts are scripted."""
+    monkeypatch.setattr(ultron_desktop, "_uses_local_omniroute", lambda: False)
+    ultron_desktop.ensure_services()
+    state = {"healthy": True, "ended": [], "stopped": 0, "comes_back": True}
+    monitor = ultron_desktop.ServerMonitor(FakeApp())
+    monkeypatch.setattr(monitor, "healthy", lambda: state["healthy"])
+    monkeypatch.setattr(ultron_desktop, "_end_server", state["ended"].append)
+    monkeypatch.setattr(
+        ultron_desktop,
+        "stop_server",
+        lambda: state.update(stopped=state["stopped"] + 1),
+    )
+    monkeypatch.setattr(monitor, "_answers", lambda proc, port: state["comes_back"])
+    return monitor, state
+
+
+def _servers(services):
+    return sum("serve" in cmd for cmd in services["spawned"])
+
+
+def test_a_healthy_server_is_left_alone(server_monitor, services):
+    monitor, _ = server_monitor
+    for _ in range(10):
+        monitor.check()
+    assert _servers(services) == 1 and not monitor.app.notes
+
+
+def test_a_deaf_server_is_restarted_after_about_30_s(server_monitor, services):
+    monitor, state = server_monitor
+    old = ultron_desktop._SERVER["proc"]
+    state["healthy"] = False
+    for _ in range(monitor.FAILS - 1):
+        monitor.check()
+    assert _servers(services) == 1  # not yet: a slow moment isn't a dead server
+    monitor.check()
+    assert _servers(services) == 2
+    assert state["ended"] == [old]  # the deaf one is ended, alive or not
+    assert monitor.app.states[-1] == "idle"
+    assert "restarting" in monitor.app.notes[0] and "back" in monitor.app.notes[-1]
+
+
+def test_a_server_that_exits_is_restarted_at_once(server_monitor, services):
+    monitor, _ = server_monitor
+    ultron_desktop._SERVER["proc"].returncode = 1
+    monitor.check()
+    assert _servers(services) == 2
+
+
+def test_gives_up_after_two_failed_restarts_until_asked(
+    server_monitor, services, monkeypatch
+):
+    monitor, state = server_monitor
+    state.update(healthy=False, comes_back=False)
+    services["server_exit"] = 1  # every restarted server exits too
+    ultron_desktop._SERVER["proc"].returncode = 1
+    monitor.check()
+    assert not monitor.gave_up and monitor.app.states[-1] == "starting"
+    monitor.check()
+    assert monitor.gave_up and monitor.app.states[-1] == "failed"
+    monitor.check()
+    assert _servers(services) == 3  # no more tries on its own
+    started = []
+    monkeypatch.setattr(
+        ultron_desktop.threading,
+        "Thread",
+        lambda target, args, **kw: types.SimpleNamespace(
+            start=lambda: started.append(target(*args))
+        ),
+    )
+    state["comes_back"] = True
+    monitor.restart_now()  # the tray's "Restart server"
+    assert (
+        started == [True] and not monitor.gave_up and monitor.app.states[-1] == "idle"
+    )
+
+
+def test_someone_elses_server_is_only_reported(server_monitor, services):
+    monitor, state = server_monitor
+    ultron_desktop._SERVER["proc"] = None
+    state["healthy"] = False
+    for _ in range(monitor.FAILS * 2):
+        monitor.check()
+    assert _servers(services) == 1 and not state["ended"] and not state["stopped"]
+    assert len(monitor.app.notes) == 1  # said once
+
+
+# -- no watchdog: restart starts a fresh copy, a crash stays stopped -----------------
+
+
+def test_there_is_no_watchdog():
+    assert not hasattr(ultron_desktop, "watchdog")
+
+
+def test_restart_starts_a_copy_that_waits_for_this_one(monkeypatch):
+    started = []
+    monkeypatch.setattr(
+        ultron_desktop.subprocess, "Popen", lambda cmd, **kw: started.append(cmd)
+    )
+    monkeypatch.setattr(ultron_desktop.sys, "argv", ["x", "--after", "7", "--open"])
+    ultron_desktop.start_successor()
+    (cmd,) = started
+    assert cmd[-2:] == ["--after", str(ultron_desktop.os.getpid())]
+    assert "--open" not in cmd and "7" not in cmd
+
+
+def test_running_marker(tmp_path, monkeypatch):
+    monkeypatch.setattr(ultron_desktop, "RUNNING", tmp_path / "desktop.running")
+    ultron_desktop.mark_running()
+    data = ultron_desktop.json.loads(ultron_desktop.RUNNING.read_text("utf-8"))
+    assert data["pid"] == ultron_desktop.os.getpid()
+    ultron_desktop.clear_running()
+    assert not ultron_desktop.RUNNING.exists()
+
+
+def test_new_copy_waits_for_the_old_one(monkeypatch):
+    waited = []
+    monkeypatch.setattr(ultron_desktop, "wait_for", waited.append)
+    monkeypatch.setattr(ultron_desktop.sys, "argv", ["x", "--after", "1234"])
+    monkeypatch.setattr(ultron_desktop, "HOME_DIR", ultron_desktop.HOME_DIR)
+    monkeypatch.setattr(ultron_desktop.logging, "basicConfig", lambda **kw: None)
+    # Stop right after the wait: the single-copy check says another copy runs.
+    monkeypatch.setattr(ultron_desktop, "already_running", lambda: True)
+    ultron_desktop.main()
+    assert waited == [1234]
+
+
+def test_waiting_for_a_finished_copy_returns_at_once():
+    ultron_desktop.wait_for(999999999, timeout=1)  # no such process: no error, no wait

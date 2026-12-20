@@ -4,7 +4,8 @@ and say plainly what is wrong when something is.
 1. First start (no cloud-keys.env yet), or --setup: the setup questions (skippable).
 2. Checks: which AI is set up, Ollama and the offline model, the window's packages.
    They only warn: Ultron can still start without each of them.
-3. A copy already running: open its window; a stuck one: offer to stop it.
+3. A copy already running: open its window; a stuck one: offer to stop it. If it
+   crashed last time, say so; leftovers of that run (server, window) are stopped.
 4. Start the desktop app (tray icon, orb, window) hidden, and follow desktop.log
    until Ultron is up, reports an error, or takes too long.
 
@@ -15,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import ctypes
+import json
 import ntpath
 import os
 import re
@@ -26,6 +28,7 @@ import sys
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 import httpx
@@ -305,6 +308,56 @@ def wait_for_start(procs: list) -> bool:
             return False
         time.sleep(1)
     return server_up()
+
+
+def last_crash(path: Path | None = None) -> str | None:
+    """When the app ended without a clean exit last time, its start time: the app's
+    desktop.running marker is left behind with a dead pid. The marker is removed."""
+    import psutil
+
+    path = path or get_config_dir() / "desktop.running"
+    try:
+        data = json.loads(path.read_text("utf-8"))
+    except (OSError, ValueError):
+        return None
+    pid = data.get("pid") if isinstance(data, dict) else None
+    try:
+        if isinstance(pid, int) and "ultron_desktop" in " ".join(
+            psutil.Process(pid).cmdline()
+        ):
+            return None  # still running
+    except psutil.Error:
+        pass
+    path.unlink(missing_ok=True)
+    return datetime.fromtimestamp(data.get("started", 0)).strftime("%d %b %H:%M")
+
+
+def is_leftover(cmdline: str) -> bool:
+    """A service of an earlier Ultron run: its server, its window (`ultron gui`), or
+    that window's npm/Vite. Never another app."""
+    cmd = cmdline.lower()
+    front = str(ROOT / "frontend").lower()
+    return (
+        ("ultron.cli" in cmd and " serve" in cmd)
+        or re.search(r"ultron(\.exe|\.cli)?\"?\s+gui\b", cmd) is not None
+        or (front in cmd and "vite" in cmd)
+        or ("npm-cli.js" in cmd and "run dev" in cmd and "--strictport" in cmd)
+    )
+
+
+def leftovers() -> list:
+    """Processes an earlier Ultron run left behind (see is_leftover), not this one."""
+    import psutil
+
+    found = []
+    for p in psutil.process_iter(["pid", "cmdline"]):
+        try:
+            cmd = " ".join(p.info["cmdline"] or [])
+        except (psutil.Error, TypeError):
+            continue
+        if p.pid != os.getpid() and is_leftover(cmd):
+            found.append(p)
+    return found
 
 
 def stop(procs: list) -> None:
@@ -668,6 +721,11 @@ def main(argv: list[str] | None = None) -> int:
 
     say("Ultron")
     say("------")
+    crashed = last_crash()
+    if crashed:
+        say(f"[!] Ultron stopped unexpectedly last time (started {crashed}).")
+        log = get_config_dir() / "desktop.log"
+        show_log_tail(log, max(0, log.stat().st_size - 8000) if log.exists() else 0)
     if args.shortcut:
         return create_shortcuts()
     interactive = sys.stdin is not None and sys.stdin.isatty()
@@ -706,6 +764,10 @@ def main(argv: list[str] | None = None) -> int:
             )
             return 1
         say("  Stopped.")
+    leftover_processes = leftovers()  # no copy runs now: an earlier run's go too
+    if leftover_processes:
+        stop(leftover_processes)
+        say("Stopped leftovers from the last run.")
 
     log = get_config_dir() / "desktop.log"
     offset = log.stat().st_size if log.exists() else 0
