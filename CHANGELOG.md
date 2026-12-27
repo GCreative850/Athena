@@ -10,6 +10,30 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+**The local model can act.** Without a cloud key, Ultron now gives the Ollama model its
+tools too (all but `self_dev` and the bug-bounty ones), with the same "say yes first" step.
+Live facts are handed to it with the question, so it stops saying it has no internet.
+`ULTRON_LOCAL_TOOLS=0` turns this off for a slow CPU.
+
+**Honest about apps.** Microsoft Store apps open too, and "opened" is said only once the
+window is there. An app that wasn't found is never reported as open.
+
+**Weather follow-ups.** "Check the weather" asks which city, "in Madrid" completes it, and a
+little-known name means the place in your own country first.
+
+**Sums in Calculator.** Worked out exactly, and pressed on Calculator's own buttons.
+
+**Ask about a picture.** Paste, drop or pick one in the Ultron window's command bar.
+
+**One theme colour everywhere.** The humanoid and the floating orb follow the colour picked
+in Settings. The humanoid also has a mouth that moves with the voice, and a natural neck.
+
+**Floating orb.** Truly see-through on Windows, an animation when it is carried, and
+settings to hide it, hide its name or change the name's size.
+
+**App icon.** The orb alone on a see-through background, without the black tile
+(`scripts/make_app_icon.py`).
+
 **Fixed:** quitting the desktop app left its server running, so the next launch attached
 to the old one.
 
