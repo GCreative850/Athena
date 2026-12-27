@@ -46,6 +46,94 @@ def _running(app: str) -> int | None:
     return app_window(app)
 
 
+_BROWSERS = {"chrome", "msedge", "firefox", "brave", "opera", "vivaldi"}
+
+
+def _own_window(key: str) -> int | None:
+    """The app's own window. A browser tab titled "Spotify" is not the Spotify app."""
+    hwnd = _running(key)
+    if not hwnd or sys.platform != "win32":
+        return hwnd
+    import ctypes
+
+    pid = ctypes.c_ulong()
+    ctypes.windll.user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    try:
+        exe = psutil.Process(pid.value).name().lower().removesuffix(".exe")
+    except psutil.Error:
+        return hwnd
+    named = {"edge": "msedge", "google chrome": "chrome", "microsoft edge": "msedge"}
+    if exe in _BROWSERS and named.get(key, key) != exe:
+        return None
+    return hwnd
+
+
+_START_APPS: dict[str, Any] = {"at": 0.0, "apps": {}}
+
+
+def _start_apps() -> dict[str, tuple[str, str]]:
+    """Everything in the Start menu, Microsoft Store apps too (they have no shortcut
+    file): lower-case name -> (name, AppID). Read at most every 10 minutes."""
+    if sys.platform != "win32":
+        return {}
+    if time.time() - _START_APPS["at"] > 600:
+        import json
+
+        try:
+            out = subprocess.run(
+                [
+                    "powershell",
+                    "-NoProfile",
+                    "-Command",
+                    "[Console]::OutputEncoding=[Text.Encoding]::UTF8;"
+                    "ConvertTo-Json @(Get-StartApps)",
+                ],
+                capture_output=True,
+                timeout=15,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            ).stdout
+            rows = json.loads(out.decode("utf-8", "replace") or "[]")
+            _START_APPS["apps"] = {
+                r["Name"].lower(): (r["Name"], r["AppID"]) for r in rows
+            }
+            _START_APPS["at"] = time.time()
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
+    return _START_APPS["apps"]
+
+
+def _wait_window(key: str, seconds: float) -> bool:
+    end = time.time() + seconds
+    while time.time() < end:
+        if _own_window(key):
+            return True
+        time.sleep(0.4)
+    return False
+
+
+def _open_start_app(key: str) -> str | None:
+    """Open an app from the Start menu, with the mouse where the user can see it, and
+    say so only once its window is there. None if there is no such app."""
+    apps = _start_apps()
+    hit = apps.get(key) or next(
+        (v for n, v in sorted(apps.items(), key=lambda a: len(a[0])) if key in n), None
+    )
+    if hit is None:
+        return None
+    name, app_id = hit
+    try:
+        from ultron.server.desktop_control import start_menu_open
+
+        if start_menu_open(name) and _wait_window(key, 7):
+            return f"Opened {name}."
+    except Exception:  # no desktop control here: open it directly below
+        pass
+    subprocess.Popen(["explorer.exe", f"shell:AppsFolder\\{app_id}"])
+    if _wait_window(key, 10):
+        return f"Opened {name}."
+    return f"I started {name}, but I can't see its window yet."
+
+
 def _switch_to_tab(site: str) -> bool:
     try:
         from ultron.server.desktop_control import switch_to_tab
@@ -462,7 +550,7 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
         ).strip()
         # Already open? Bring it forward rather than start one more copy each time.
         if not re.search(r"\bnew\b|\banother\b", said, re.I) and (
-            hwnd := _running(key)
+            hwnd := _own_window(key)
         ):
             from ultron.server.desktop_control import focus
 
@@ -496,6 +584,8 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
         if hit:
             open_path(str(hit))  # noqa: S606 -- a Start Menu shortcut / installed app
             return f"Opened {hit.stem}."
+        if key and (opened := _open_start_app(key)):
+            return opened
         return f"I couldn't find an app called {target} on this PC."
 
     if name == "open_website":
