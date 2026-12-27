@@ -553,6 +553,9 @@ def test_server_rejects_private_custom_host_without_saving_credentials(
         ("utf-8", "utf-8", "Déjà vu"),
         # unknown to Python: read as UTF-8, like a mail that names none
         ("x-unknown", "utf-8", "Déjà vu"),
+        # known to Python, but not usable for a mail body
+        ("undefined", "utf-8", "Déjà vu"),
+        ("idna", "utf-8", "Déjà vu"),
     ],
 )
 def test_sync_reads_the_body_in_the_charset_of_the_mail(

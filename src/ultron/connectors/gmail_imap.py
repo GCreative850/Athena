@@ -84,7 +84,9 @@ def _decode_payload(part: email_lib.message.Message, payload: bytes) -> str:
     """Decode *payload* in the charset the part names, or as UTF-8 without one."""
     try:
         return payload.decode(part.get_content_charset() or "utf-8", errors="replace")
-    except LookupError:
+    except (LookupError, ValueError):
+        # The sender picks the name. Unknown ones raise LookupError; "undefined",
+        # "idna" or a name with a null character raise a ValueError.
         return payload.decode("utf-8", errors="replace")
 
 
