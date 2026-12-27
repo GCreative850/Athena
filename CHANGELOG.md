@@ -31,6 +31,9 @@ in Settings. The humanoid also has a mouth that moves with the voice, and a natu
 **Floating orb.** Truly see-through on Windows, an animation when it is carried, and
 settings to hide it, hide its name or change the name's size.
 
+**App icon.** The orb alone on a see-through background, without the black tile
+(`scripts/make_app_icon.py`).
+
 **Fixed:** quitting the desktop app left its server running, so the next launch attached
 to the old one.
 
