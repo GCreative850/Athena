@@ -2,22 +2,60 @@
 <title>Athena</title>
 <style>
 *{box-sizing:border-box}body{margin:auto;height:100dvh;max-width:850px;display:flex;flex-direction:column;padding:18px;background:radial-gradient(ellipse at 50% 36%,#26193c,transparent 56%),#0c0a11;color:#fcfaff;font:16px/1.5 system-ui;color-scheme:dark}header,form,nav{display:flex;align-items:center;gap:8px;flex-wrap:wrap}b{letter-spacing:3px;margin-right:auto;font-size:14px}button,select,textarea,dialog{color:inherit;background:#1f1b2a;border:1px solid #ffffff25;border-radius:16px;padding:10px 13px;font:inherit}button,select{font-size:14px;cursor:pointer}button:hover{border-color:#cfb4ff}button:disabled{opacity:.5}main{flex:1;overflow:auto;margin:14px 0;overflow-wrap:anywhere}section{text-align:center;max-width:540px;margin:7vh auto 0}#orb{margin:auto;width:clamp(75px,16vh,154px);aspect-ratio:1;border-radius:50%;background:radial-gradient(circle at 34% 20%,white,#c3abff 11%,transparent 38%),radial-gradient(ellipse at 60% 40%,#301153,#693cc7 46%,#ffd8ee 66%,#6c4dff 75%);box-shadow:0 0 62px #995dff50,inset -5px -6px 14px #d6bbff}h1{font:normal 39px Georgia;margin:24px 0 6px}p,small{color:#c6bed7}nav{justify-content:center}textarea{flex:1;min-width:150px;resize:vertical}#go{background:#dfc9ff;color:#221335;font-weight:600}article{white-space:pre-wrap;margin:20px 4px}article.user{margin-left:auto;background:#312742;width:fit-content;max-width:90%;padding:10px 16px;border-radius:19px 19px 2px 19px}article button{margin:8px 5px 0 0;font-size:13px;padding:6px 10px}dialog{width:min(92%,480px);max-height:84dvh;overflow:auto;overflow-wrap:anywhere}dialog::backdrop{background:#0009}dialog textarea{width:100%}dialog button{margin:4px}a{color:#dfc9ff}#status{margin:9px auto;font-size:13px}code{user-select:all}#context{margin:0 auto 20px;max-width:400px}#entries{white-space:pre-wrap}
+#key{width:100%;padding:12px;background:#100f19;color:white;border:1px solid #635385;border-radius:10px;font:inherit}#cloudMsg{color:#e7bcff}#enable{background:#d8c0ff;color:#20162d}body.cloud #setup{border-color:#c097ff;color:#dfc9ff}
 </style>
 <header><b>ATHENA</b><select id="project" aria-label="Project"></select><button id="mem">Memory</button><button id="setup">Model</button><button id="quit">Quit</button></header>
 <main id="feed"></main>
 <form id="form"><textarea id="q" rows="2" maxlength="4000" aria-label="Message" placeholder="Ask Athena…"></textarea><button id="go">Send ↑</button></form>
 <small id="status" role="status">Opening your workspace…</small>
-<dialog id="settings"><button style="float:right" onclick="this.parentNode.close()">Close</button><h2>Local intelligence</h2>
+<dialog id="settings"><button style="float:right" onclick="this.parentNode.close()">Close</button><h2>Choose intelligence</h2>
+<h3>NVIDIA · Llama 3.3 70B</h3>
+<p>Cloud mode sends each question to NVIDIA. Testing sends only “Reply only OK”. Usage limits or charges may apply. This tab keeps your key in memory until disconnect or reload.</p>
+<input type="password" autocomplete="off" spellcheck="false" id="key" placeholder="nvapi-…" aria-label="NVIDIA key">
+<button id="enable">Test &amp; connect</button><button id="off">Disconnect</button>
+<p id="cloudMsg" role="status"></p>
+<label><input id="share" type="checkbox"> Include current project profile, saved notes and last six chat messages, including local ones, with each question</label>
+<p>Leave unchecked to send only the current question with Athena’s general instructions. Chat is stored locally. Never enter secrets in messages.</p>
+<hr><h3>Local · Ollama</h3>
 <select id="model" aria-label="Local model"></select><button onclick="detect()">Refresh</button>
 <p>Install <a href="https://ollama.com/download" target="_blank" rel="noreferrer">Ollama</a>, open it and run this in Terminal or PowerShell once.</p><code>ollama pull qwen2.5:1.5b</code>
 <p>Refresh after download. The smaller model uses less memory. Athena also detects the 3b and 7b editions. Replies are capped at 240 tokens with a request to unload after each answer.</p>
-<p>Notes and tasks work without a model. Use “remember …”, “add task …” or “show tasks”. Chat stays on this computer. No remote AI or desktop control.</p>
+<p>Notes and tasks work without a model. Use “remember …”, “add task …” or “show tasks”. Chat stays on this computer. Desktop control is disabled.</p>
 <button id="reset">Clear this project’s chat</button></dialog>
 <dialog id="notes"><button style="float:right" onclick="this.parentNode.close()">Close</button><h2 id="title"></h2><textarea id="note" maxlength="1500" placeholder="What should I remember?"></textarea><button id="add">Save note</button><button id="task">Add task</button><p id="entries"></p></dialog>
 <script>
 const $=id=>document.getElementById(id),q=$('q'),feed=$('feed'),project=$('project'),model=$('model')
 let state,profile,busy=false
-function status(t){$('status').textContent=t|| (model.value?model.value+' · Local · Short replies':'Notes & tasks ready · Open Model for AI chat')}
+let secret='',verifying=false
+const cloudID='meta/llama-3.3-70b-instruct'
+function status(t){
+ document.body.classList.toggle('cloud',!!secret)
+ $('setup').textContent=secret?'NVIDIA':'Model'
+ $('status').textContent=t||(secret?('NVIDIA cloud · '+($('share').checked?'Project context enabled':'Current question only')):(model.value?model.value+' · Local · Short replies':'Notes & tasks ready · Open Model for AI chat'))
+}
+$('share').onchange=()=>status()
+function forget(){
+ secret='';$('key').value='';$('share').checked=false
+ $('cloudMsg').textContent='Cloud disconnected.';model.disabled=false;status()
+}
+window.addEventListener('pagehide',forget)
+$('off').onclick=forget
+$('settings').addEventListener('close',()=>{$('key').value=''})
+$('enable').onclick=async()=>{
+ if(verifying||busy)return
+ const key=$('key').value.trim()
+ $('key').value=''
+ if(!key)return $('cloudMsg').textContent='Enter your NVIDIA key first.'
+ secret='';verifying=true;$('enable').disabled=$('off').disabled=true
+ $('cloudMsg').textContent='Testing NVIDIA…';status()
+ try{
+  const reply=await api('verify',{key})
+  if(reply.verified&&$('settings').open){
+   secret=key;$('cloudMsg').textContent='Connected for this tab.';$('settings').close()
+  }
+ }catch(e){$('cloudMsg').textContent=e.message}
+ finally{verifying=false;$('enable').disabled=$('off').disabled=false;model.disabled=!!secret;status()}
+}
 function button(parent,t,f){let b=document.createElement('button');b.textContent=t;b.onclick=f;parent.append(b)}
 async function api(action,body={}){
  let r=await fetch(location.href,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,project:project.value,...body})})
@@ -58,16 +96,17 @@ $('add').onclick=()=>save($('note').value);$('task').onclick=()=>save($('note').
 $('mem').onclick=()=>$('notes').showModal()
 $('setup').onclick=()=>{$('settings').showModal();detect()}
 $('reset').onclick=()=>{if(confirm('Clear this chat? Saved notes stay.'))update('clear')}
-$('quit').onclick=async()=>{await api('quit');document.body.textContent='Athena stopped. You can close this tab.'}
-project.onchange=()=>{q.value=$('note').value='';feed.replaceChildren();update('read')}
+$('quit').onclick=async()=>{forget();await api('quit');document.body.textContent='Athena stopped. You can close this tab.'}
+project.onchange=()=>{$('share').checked=false;q.value=$('note').value='';feed.replaceChildren();update('read')}
 $('form').onsubmit=async e=>{
  e.preventDefault();let text=q.value.trim();if(!text||busy)return
+ if(text.includes('nvapi-')){q.value='';status('Enter keys only in Model.');return}
  let m=text.match(/^(?:athena[, ]+)?(remember(?: that)?|add task|remind me to)[: ,]+(.+)/is)
  if(m){if(await save(m[2],!m[1].toLowerCase().startsWith('remember')))q.value='';return}
  if(/^(show |list )?(my )?(tasks|notes|memory)[?.!]*$/i.test(text)){$('mem').click();q.value='';return}
- if(!model.value)return $('setup').click()
- status('Thinking on this computer…')
- if(await update('ask',{text,model:model.value})&&q.value.trim()===text)q.value=''
+ if(verifying)return status('Waiting for NVIDIA verification…');if(!secret&&!model.value)return $('setup').click()
+ status(secret?'Waiting for NVIDIA…':'Thinking on this computer…')
+ if(await update('ask',secret?{text,model:cloudID,key:secret,share:$('share').checked}:{text,model:model.value})&&q.value.trim()===text)q.value=''
 }
 q.onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();$('form').requestSubmit()}}
 async function init(){profile=await api('init');for(let p of Object.keys(profile.projects))project.add(new Option(p,p));await update('read');await detect()}

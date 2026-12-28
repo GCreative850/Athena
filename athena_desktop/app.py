@@ -4,6 +4,7 @@ import http.client
 import json
 import os
 import secrets
+import re
 import sys
 import threading
 import webbrowser
@@ -36,6 +37,39 @@ def ollama(path, body=None):
         conn.close()
 
 
+NVIDIA_MODEL = 'meta/llama-3.3-70b-instruct'
+
+
+class CloudError(Exception):
+    """Only locally defined, credential-free messages reach the UI."""
+
+
+def nvidia(key, messages, limit=900):
+    if not isinstance(key, str) or not re.fullmatch(r'nvapi-[A-Za-z0-9_.=-]{12,500}', key):
+        raise CloudError('Enter your NVIDIA Build key starting with nvapi-.')
+    conn = http.client.HTTPSConnection('integrate.api.nvidia.com', timeout=60)
+    try:
+        payload = json.dumps({'model': NVIDIA_MODEL, 'messages': messages,
+                              'stream': False, 'max_tokens': limit, 'temperature': 0.5})
+        conn.request('POST', '/v1/chat/completions', payload, {
+            'Authorization': 'Bearer ' + key, 'Content-Type': 'application/json'})
+        res = conn.getresponse()
+        if res.status != 200:
+            errors = {401: 'NVIDIA rejected the key.', 403: 'Model access denied.',
+                      429: 'NVIDIA usage limit reached. Try again later.',
+                      404: 'NVIDIA model unavailable.'}
+            raise CloudError(errors.get(res.status, 'NVIDIA request failed. Try again later.'))
+        answer = json.loads(res.read(2000000))['choices'][0]['message']['content'].strip()
+        if not answer:
+            raise CloudError('NVIDIA returned no text.')
+        return answer.replace(key, '[hidden]')
+    except (OSError, http.client.HTTPException, ValueError, KeyError, IndexError,
+            TypeError, AttributeError):
+        raise CloudError('Could not get a valid response from NVIDIA. Check your connection.') from None
+    finally:
+        conn.close()
+
+
 class Athena:
     def __init__(self, home, profile, client=ollama):
         self.home, self.profile, self.client = home, profile, client
@@ -54,6 +88,9 @@ class Athena:
         context = self.profile['projects'][project]
         notes = self.saved.get(project, [])
         action = req['action']
+        if action == 'verify':
+            nvidia(req['key'], [{'role': 'user', 'content': 'Reply only OK'}], 8)
+            return {'verified': True}
         if action == 'clear':
             self.db.clear_chat('owner', project)
         if action == 'notes':
@@ -61,6 +98,8 @@ class Athena:
             if not isinstance(notes, list) or len(notes)>100 or not all(
                     isinstance(x, str) and len(x)<=1500 for x in notes):
                 raise ValueError('Invalid notes')
+            if any('nvapi-' in x for x in notes):
+                raise CloudError('Keys belong in Model, not Memory.')
             saved = {**self.saved, project: [redact(x) for x in notes]}
             tmp = self.notes.with_suffix('.tmp')
             tmp.write_text(json.dumps(saved), encoding='utf8')
@@ -77,17 +116,28 @@ class Athena:
             return {'models':[m for m in MODELS if m in local]}
         if action == 'ask':
             text, model = req['text'].strip(), req['model']
-            if model not in MODELS or not text or len(text)>4000:
+            if model not in (*MODELS, NVIDIA_MODEL) or not text or len(text)>4000:
                 raise ValueError('Invalid prompt')
-            prompt = RULES+' Address me as '+self.profile['name']+'. '+context
-            prompt += '\nReference notes:\n'+'\n'.join(notes)[-1600:]
+            if 'nvapi-' in text:
+                raise CloudError('Keep keys out of messages. Enter the key in Model.')
+            cloud = model == NVIDIA_MODEL
+            prompt = RULES.replace('Only local text chat', 'Only text chat')
+            if not cloud or req.get('share') is True:
+                prompt += ' Address me as '+self.profile['name']+'. '+context
+                prompt += '\nReference notes:\n'+'\n'.join(notes)[-1600:]
             messages = [{'role':'system','content':prompt}]
-            messages.extend({'role':m['role'],'content':m['content'][:650]} for m in history[-6:])
+            if not cloud or req.get('share') is True:
+                messages.extend({'role':m['role'],'content':m['content'][:650]} for m in history[-6:])
             messages.append({'role':'user','content':text})
-            result = self.client('chat', {'model':model,'messages':messages,
-                'stream':False,'keep_alive':0,'options':{'num_ctx':4096,
-                'num_thread':2,'num_predict':240,'temperature':0.55}})
-            answer = result['message']['content'].strip()
+            if cloud:
+                for msg in messages:
+                    msg['content'] = redact(msg['content']).replace(req['key'], '[hidden]')
+                answer = nvidia(req['key'], messages)
+            else:
+                result = self.client('chat', {'model':model,'messages':messages,
+                    'stream':False,'keep_alive':0,'options':{'num_ctx':4096,
+                    'num_thread':2,'num_predict':240,'temperature':0.55}})
+                answer = result['message']['content'].strip()
             if not answer:
                 raise ValueError('No response')
             for role, content in [('user',text),('assistant',answer)]:
@@ -135,6 +185,8 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 result = self.server.app.run(req)
             self.respond(200,json.dumps(result).encode())
+        except CloudError as exc:
+            self.respond(400,json.dumps({'error':str(exc)}).encode())
         except (ValueError, TypeError, AttributeError, KeyError, OSError, http.client.HTTPException):
             self.respond(400,b'{"error":"Request failed. Check local model, storage or text length."}')
 
