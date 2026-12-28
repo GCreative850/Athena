@@ -138,6 +138,16 @@ class SessionStore:
             raise
 
     @_db_locked
+    def clear_chat(self, sender_id: str, channel_type: str) -> None:
+        """Athena extension: clear only this conversation, preserving preferences."""
+        self._db.execute(
+            "UPDATE channel_sessions SET conversation_history = '[]', "
+            "pending_response = NULL WHERE sender_id = ? AND channel_type = ?",
+            (sender_id, channel_type),
+        )
+        self._db.commit()
+
+    @_db_locked
     def set_notification_preference(
         self,
         sender_id: str,

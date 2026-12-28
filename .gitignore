@@ -131,3 +131,7 @@ learning.db
 minion_logs/
 *.oj-debug.json
 oj-debug.*.json
+
+# Local-only Athena preferences
+/athena_desktop/personal.json
+/athena_desktop/Pocket.html

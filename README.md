@@ -1,3 +1,7 @@
+# Athena
+
+[Start Athena Local](athena_desktop/README.md) for a small, project-based Mac, Windows or Linux assistant using local Ollama. The upstream OpenUltron instructions follow.
+
 <div align="center">
 
 <img src="assets/ultron-banner.png" alt="Open Ultron: the glowing red neural orb next to the word ULTRON" width="820">
