@@ -38,6 +38,7 @@ class TestAthena(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.app.run(dict(project='A',action='ask',model='other:cloud',text='hello'))
 
+    @patch('app.MAC', False)
     @patch('app.http.client.HTTPSConnection')
     def test_cloud(self, connection):
         key = 'nvapi-' + 'fake' * 8
@@ -47,7 +48,7 @@ class TestAthena(unittest.TestCase):
         response.read.return_value = b'{"choices":[{"message":{"content":"OK"}}]}'
         req = dict(project='A', action='verify', key=key)
         self.assertTrue(self.app.run(req)['verified'])
-        connection.assert_called_with('integrate.api.nvidia.com', timeout=60)
+        connection.assert_called_with('integrate.api.nvidia.com', timeout=90)
         self.assertEqual(remote.request.call_args.args[1], '/v1/chat/completions')
         self.assertEqual(remote.request.call_args.args[3]['Authorization'], 'Bearer '+key)
         self.app.run(dict(project='A', action='notes', notes=['purple']))
@@ -70,6 +71,27 @@ class TestAthena(unittest.TestCase):
             with self.assertRaises(CloudError) as caught:
                 self.app.run(req)
             self.assertNotIn(key, str(caught.exception))
+
+    @patch('app.MAC', True)
+    @patch('app.subprocess.run')
+    def test_mac(self, run):
+        key = 'nvapi-' + 'dummy' * 6
+        req = dict(project='A', action='verify', key=key)
+        run.return_value.returncode = 0
+        run.return_value.stdout = b'{"choices":[{"message":{"content":"OK"}}]}\n200'
+        self.assertTrue(self.app.run(req)['verified'])
+        self.assertNotIn(key, str(run.call_args.args))
+        self.assertIn(key.encode(), run.call_args.kwargs['input'])
+        for code, text in [(6, 'resolve'), (28, 'timed out'), (60, 'Certificate')]:
+            run.return_value.returncode = code
+            with self.assertRaisesRegex(CloudError, text):
+                self.app.run(req)
+        run.return_value.returncode = 0
+        for status in (401, 403, 429, 503):
+            run.return_value.stdout = (key+'\n'+str(status)).encode()
+            with self.assertRaisesRegex(CloudError, str(status)) as err:
+                self.app.run(req)
+            self.assertNotIn(key, str(err.exception))
 
     def tearDown(self):
         self.app.db.close()

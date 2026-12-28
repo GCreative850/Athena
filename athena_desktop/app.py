@@ -4,6 +4,9 @@ import http.client
 import json
 import os
 import secrets
+import subprocess
+import socket
+import ssl
 import re
 import sys
 import threading
@@ -44,30 +47,74 @@ class CloudError(Exception):
     """Only locally defined, credential-free messages reach the UI."""
 
 
+MAC = sys.platform == 'darwin'
+CERT = 'Certificate check failed. Check the clock and your trusted network.'
+DNS = 'Cannot resolve integrate.api.nvidia.com. Check DNS, VPN or Wi-Fi.'
+TIMEOUT = 'NVIDIA timed out. Try again in a minute.'
+
+
+def mac_post(key, payload):
+    # Use Apple's system HTTPS client. No credentials in command arguments or files.
+    config = ('header = "Authorization: Bearer ' + key + '"\n'
+              'data-binary = ' + json.dumps(payload) + '\n')
+    try:
+        result = subprocess.run([
+            '/usr/bin/curl', '-q', '--silent', '--proto', '=https',
+            '--connect-timeout', '15', '--max-time', '90', '--max-filesize', '2000000',
+            '--header', 'Content-Type: application/json', '--header', 'Accept: application/json',
+            '--write-out', '\\n%{http_code}', '--config', '-',
+            'https://integrate.api.nvidia.com/v1/chat/completions'
+        ], input=config.encode('ascii'), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            timeout=95, check=False)
+    except subprocess.TimeoutExpired:
+        raise CloudError(TIMEOUT) from None
+    except OSError:
+        raise CloudError('Could not start macOS HTTPS client.') from None
+    code = result.returncode
+    if code:
+        errors = {6:DNS, 7:'Cannot reach NVIDIA. Check Wi-Fi or VPN.', 28:TIMEOUT,
+                  35:'TLS setup failed.', 60:CERT, 77:CERT, 56:'Connection interrupted.'}
+        raise CloudError(errors.get(code, f'Network error (curl {code}).'))
+    body, _, status = result.stdout.rpartition(b'\n')
+    return int(status), body
+
+
 def nvidia(key, messages, limit=900):
     if not isinstance(key, str) or not re.fullmatch(r'nvapi-[A-Za-z0-9_.=-]{12,500}', key):
         raise CloudError('Enter your NVIDIA Build key starting with nvapi-.')
-    conn = http.client.HTTPSConnection('integrate.api.nvidia.com', timeout=60)
+    conn = None if MAC else http.client.HTTPSConnection('integrate.api.nvidia.com', timeout=90)
     try:
         payload = json.dumps({'model': NVIDIA_MODEL, 'messages': messages,
                               'stream': False, 'max_tokens': limit, 'temperature': 0.5})
-        conn.request('POST', '/v1/chat/completions', payload, {
-            'Authorization': 'Bearer ' + key, 'Content-Type': 'application/json'})
-        res = conn.getresponse()
-        if res.status != 200:
+        if MAC:
+            status, body = mac_post(key, payload)
+        else:
+            conn.request('POST', '/v1/chat/completions', payload, {
+                'Authorization': 'Bearer ' + key, 'Content-Type': 'application/json'})
+            res = conn.getresponse()
+            status, body = res.status, res.read(2000000)
+        if status != 200:
             errors = {401: 'NVIDIA rejected the key.', 403: 'Model access denied.',
                       429: 'NVIDIA usage limit reached. Try again later.',
                       404: 'NVIDIA model unavailable.'}
-            raise CloudError(errors.get(res.status, 'NVIDIA request failed. Try again later.'))
-        answer = json.loads(res.read(2000000))['choices'][0]['message']['content'].strip()
+            raise CloudError(f"HTTP {status} · "+errors.get(status, 'NVIDIA request failed. Try again later.'))
+        answer = json.loads(body)['choices'][0]['message']['content'].strip()
         if not answer:
             raise CloudError('NVIDIA returned no text.')
         return answer.replace(key, '[hidden]')
-    except (OSError, http.client.HTTPException, ValueError, KeyError, IndexError,
-            TypeError, AttributeError):
-        raise CloudError('Could not get a valid response from NVIDIA. Check your connection.') from None
+    except ssl.SSLCertVerificationError:
+        raise CloudError(CERT) from None
+    except socket.gaierror:
+        raise CloudError(DNS) from None
+    except TimeoutError:
+        raise CloudError(TIMEOUT) from None
+    except (OSError, http.client.HTTPException):
+        raise CloudError('Network connection interrupted.') from None
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+        raise CloudError('Unexpected response format. Check for a Wi-Fi sign-in page.') from None
     finally:
-        conn.close()
+        if conn is not None:
+            conn.close()
 
 
 class Athena:

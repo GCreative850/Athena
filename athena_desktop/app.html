@@ -9,7 +9,7 @@
 <form id="form"><textarea id="q" rows="2" maxlength="4000" aria-label="Message" placeholder="Ask Athena…"></textarea><button id="go">Send ↑</button></form>
 <small id="status" role="status">Opening your workspace…</small>
 <dialog id="settings"><button style="float:right" onclick="this.parentNode.close()">Close</button><h2>Choose intelligence</h2>
-<h3>NVIDIA · Llama 3.3 70B</h3>
+<h3>NVIDIA · Llama 3.3 70B · v2</h3>
 <p>Cloud mode sends each question to NVIDIA. Testing sends only “Reply only OK”. Usage limits or charges may apply. This tab keeps your key in memory until disconnect or reload.</p>
 <input type="password" autocomplete="off" spellcheck="false" id="key" placeholder="nvapi-…" aria-label="NVIDIA key">
 <button id="enable">Test &amp; connect</button><button id="off">Disconnect</button>
@@ -47,7 +47,7 @@ $('enable').onclick=async()=>{
  $('key').value=''
  if(!key)return $('cloudMsg').textContent='Enter your NVIDIA key first.'
  secret='';verifying=true;$('enable').disabled=$('off').disabled=true
- $('cloudMsg').textContent='Testing NVIDIA…';status()
+ $('cloudMsg').textContent='Testing NVIDIA… Allow 90 seconds.';status()
  try{
   const reply=await api('verify',{key})
   if(reply.verified&&$('settings').open){
